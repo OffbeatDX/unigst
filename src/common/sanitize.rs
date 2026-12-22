@@ -63,20 +63,29 @@ pub fn fit_stem(dir: &Path, stem: &str, ext: &str) -> String {
     // Longest sidecar/temp suffix we write next to the output: `.covermeta` (10 chars).
     const TEMP_SUFFIX: usize = 10;
     const MIN_STEM: usize = 20;
+    // Linux and macOS limit each file name to 255 bytes; Japanese titles take 3
+    // bytes per character, so they get there well before MAX_PATH. NTFS counts
+    // UTF-16 units, which MAX_PATH already covers.
+    const NAME_MAX: usize = 255;
 
     let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     let dir_len = abs.to_string_lossy().encode_utf16().count();
     let overhead = dir_len + 1 + 1 + ext.encode_utf16().count() + TEMP_SUFFIX;
     let budget = MAX_PATH.saturating_sub(overhead).max(MIN_STEM);
+    let byte_budget = if cfg!(windows) {
+        usize::MAX
+    } else {
+        NAME_MAX.saturating_sub(1 + ext.len() + TEMP_SUFFIX)
+    };
 
-    if stem.encode_utf16().count() <= budget {
+    if stem.encode_utf16().count() <= budget && stem.len() <= byte_budget {
         return stem.to_string();
     }
     let mut used = 1;
     let mut out = String::new();
     for c in stem.chars() {
         let w = c.len_utf16();
-        if used + w > budget {
+        if used + w > budget || out.len() + c.len_utf8() + '…'.len_utf8() > byte_budget {
             break;
         }
         used += w;
@@ -143,5 +152,16 @@ mod tests {
         assert!(fitted.ends_with('…'));
         assert!(fitted.encode_utf16().count() < 260);
         assert!(fitted.encode_utf16().count() >= 20);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn fit_stem_respects_the_byte_limit() {
+        let fitted = fit_stem(Path::new("/out"), &"曲".repeat(120), "opus");
+        assert!(fitted.ends_with('…'));
+        assert!(format!("{fitted}.opus.covermeta").len() <= 255);
+        // Just within the limit: left alone.
+        let ok = "曲".repeat(79);
+        assert_eq!(fit_stem(Path::new("/out"), &ok, "opus"), ok);
     }
 }

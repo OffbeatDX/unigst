@@ -253,11 +253,36 @@ impl Settings {
     }
 }
 
-/// Render argv as a cmd.exe / `CommandLineToArgvW` command line for display
-/// and "Copy command". Double quotes protect cmd's `& | < > ^ ( ) ;`, but not
+/// Render argv as a command line for display and "Copy command", quoted for the
+/// platform's shell.
+fn quote_argv(argv: &[OsString]) -> String {
+    if cfg!(windows) {
+        quote_argv_cmd(argv)
+    } else {
+        quote_argv_posix(argv)
+    }
+}
+
+/// POSIX shells (sh, bash, zsh): single quotes protect everything but `'`.
+fn quote_argv_posix(argv: &[OsString]) -> String {
+    let safe = |c: char| c.is_alphanumeric() || "-_./=:,+@".contains(c);
+    argv.iter()
+        .map(|a| {
+            let s = a.to_string_lossy();
+            if !s.is_empty() && s.chars().all(safe) {
+                s.into_owned()
+            } else {
+                format!("'{}'", s.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// cmd.exe / `CommandLineToArgvW`. Double quotes protect cmd's `& | < > ^ ( ) ;`, but not
 /// `%VAR%` / `!VAR!` expansion, and PowerShell still expands `$` and `` ` ``
 /// inside double quotes, so those aren't treated as needing quotes.
-fn quote_argv(argv: &[OsString]) -> String {
+fn quote_argv_cmd(argv: &[OsString]) -> String {
     const SHELL_META: &[char] = &['"', '&', '|', '<', '>', '^', '(', ')', ';'];
     argv.iter()
         .map(|a| {
@@ -1821,7 +1846,7 @@ fn open_folder(path: &Path) {
 mod tests {
     use std::ffi::OsString;
 
-    use super::{natural_key, quote_argv, Catalog, SongEntry, VersionFilter};
+    use super::{natural_key, quote_argv_cmd, quote_argv_posix, Catalog, SongEntry, VersionFilter};
 
     fn song(id: &str, version: Option<&str>) -> SongEntry {
         SongEntry {
@@ -1905,7 +1930,25 @@ mod tests {
     }
 
     #[test]
-    fn quote_argv_handles_spaces_quotes_metachars_and_trailing_backslashes() {
+    fn quote_argv_posix_survives_the_shell() {
+        let argv: Vec<OsString> = [
+            "unigst",
+            "--input=/games/SDVX",
+            "--input=/my games/pop'n",
+            "--output=/out/$HOME `x` \\ \"hi\"",
+            "",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        assert_eq!(
+            quote_argv_posix(&argv),
+            r#"unigst --input=/games/SDVX '--input=/my games/pop'\''n' '--output=/out/$HOME `x` \ "hi"' ''"#
+        );
+    }
+
+    #[test]
+    fn quote_argv_cmd_handles_spaces_quotes_metachars_and_trailing_backslashes() {
         let argv: Vec<OsString> = [
             "unigst",
             "sdvx",
@@ -1917,7 +1960,7 @@ mod tests {
         .map(Into::into)
         .collect();
         assert_eq!(
-            quote_argv(&argv),
+            quote_argv_cmd(&argv),
             r#"unigst sdvx "--input=C:\My Games\SDVX\\" "--output=C:\Out\say \"hi\"" "--output=C:\Rhythm&Music(1)""#
         );
     }
