@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=unigst
+Comment=Game-soundtrack generator for arcade rhythm games
+Exec=unigstgui
+Icon=audio-x-generic
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=unigst

@@ -1,0 +1,40 @@
+# Builds the package from this checkout, including uncommitted changes:
+#   cd packaging/arch && makepkg -sif
+# Keep this file out of the repo root: makepkg uses ./src as its work folder.
+pkgname=unigst
+pkgver=2026.11.21.r6.gcb52bab
+pkgrel=1
+pkgdesc="Unified game-soundtrack (GST) generator for arcade rhythm games (CLI and GUI)"
+arch=('x86_64')
+url="https://github.com/OffbeatDX/unigst"
+license=('MIT')
+# The GUI loads the X11/Wayland/GL libraries at run time.
+depends=('ffmpeg' 'gcc-libs' 'glibc' 'libglvnd' 'libx11' 'libxcursor' 'libxi'
+         'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'xdg-utils')
+makedepends=('cargo' 'git')
+optdepends=('noto-fonts-cjk: Japanese titles in the GUI'
+            'xdg-desktop-portal: file dialogs in the GUI')
+source=('unigst.desktop')
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$startdir/../.."
+  # e.g. 2026.12.22.r42.gabc1234
+  printf '%s.r%s.g%s' \
+    "$(git log -1 --format=%cd --date=format:%Y.%m.%d)" \
+    "$(git rev-list --count HEAD)" \
+    "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+  cd "$startdir/../.."
+  UNIGST_VERSION="$pkgver" cargo build --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 -t "$pkgdir/usr/bin" "$srcdir/target/release/unigst" "$srcdir/target/release/unigstgui"
+  install -Dm644 -t "$pkgdir/usr/share/applications" "$srcdir/unigst.desktop"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+}
