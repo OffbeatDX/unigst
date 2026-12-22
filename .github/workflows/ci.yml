@@ -32,7 +32,7 @@ jobs:
       - name: Test
         run: cargo test --all-targets --locked
 
-  linux-cli:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -43,8 +43,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Clippy (default features)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
       - name: Clippy (CLI only)
         run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
 
-      - name: Test (CLI only)
-        run: cargo test --no-default-features --all-targets --locked
+      - name: Test
+        run: cargo test --all-targets --locked

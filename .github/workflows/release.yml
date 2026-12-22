@@ -11,7 +11,7 @@ on:
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 # Serialize releases so two same-day dispatches can't pick the same tag.
 concurrency:
@@ -19,16 +19,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: Resolve tag
         id: tag
@@ -39,7 +38,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if ($env:EVENT_NAME -eq 'workflow_dispatch') {
-            # An empty input may arrive as an unset variable on Windows runners.
+            # An empty input may arrive as an unset variable.
             $tag = "$env:INPUT_TAG".Trim()
             if ([string]::IsNullOrEmpty($tag)) {
               $today = (Get-Date).ToUniversalTime().ToString('yyyy.MM.dd')
@@ -68,35 +67,76 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
 
+  build:
+    needs: tag
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          # Pinned: the binaries need at least this image's glibc (2.39).
+          - os: ubuntu-24.04
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: Test
         run: cargo test --all-targets --locked
 
       - name: Build
         env:
-          UNIGST_VERSION: ${{ steps.tag.outputs.version }}
+          UNIGST_VERSION: ${{ needs.tag.outputs.version }}
         run: cargo build --release --locked
 
+      - name: Collect (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/unigst.exe target/release/unigstgui.exe dist/
+
+      # A tarball keeps the executable bits, which bare release assets lose.
+      - name: Collect (Linux)
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          dir="unigst-$VERSION-linux-x86_64"
+          mkdir -p dist "$dir"
+          cp target/release/unigst target/release/unigstgui LICENSE README.md "$dir/"
+          "$dir/unigst" --version | grep -F "$VERSION"
+          tar -czf "dist/$dir.tar.gz" "$dir"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          TAG: ${{ steps.tag.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
-          $assets = @('target\release\unigst.exe', 'target\release\unigstgui.exe')
-          foreach ($path in $assets) {
-            if (-not (Test-Path $path)) { throw "build produced no $path" }
-          }
-
-          $sums = 'target\release\SHA256SUMS.txt'
-          $assets | ForEach-Object {
-            $h = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$h  $(Split-Path $_ -Leaf)"
-          } | Set-Content -Path $sums -Encoding utf8NoBOM
-
-          $ghArgs = @('release', 'create', $env:TAG) + $assets + @($sums, '--title', $env:TAG, '--generate-notes')
-          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
-            $ghArgs += @('--target', $env:GITHUB_SHA)
-          }
-          & gh @ghArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd dist
+          sha256sum -- * > ../SHA256SUMS.txt
+          # --target only matters when the tag doesn't exist yet (manual runs).
+          gh release create "$TAG" ./* ../SHA256SUMS.txt \
+            --title "$TAG" --generate-notes --target "$GITHUB_SHA"
